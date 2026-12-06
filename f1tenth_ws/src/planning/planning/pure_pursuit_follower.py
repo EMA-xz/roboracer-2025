@@ -42,6 +42,7 @@ class PurePursuitFollower(Node):
         self.current_pose = None
         self.current_yaw = 0.0
         self.current_path = []
+        self.current_path_msg: Path | None = None
         self.target_index = 0
 
         self.drive_pub = self.create_publisher(
@@ -60,11 +61,10 @@ class PurePursuitFollower(Node):
             reliability=ReliabilityPolicy.RELIABLE,
             durability=DurabilityPolicy.TRANSIENT_LOCAL,
         )
-        self.create_subscription(
-            Path,
-            self.get_parameter("path_topic").value,
-            self.path_callback,
-            latched_qos,
+        path_topic = self.get_parameter("path_topic").value
+        self.create_subscription(Path, path_topic, self.path_callback, latched_qos)
+        self.completed_path_pub = self.create_publisher(
+            Path, path_topic + "/completed", latched_qos
         )
 
         rate_hz = float(self.get_parameter("control_rate").value)
@@ -84,6 +84,7 @@ class PurePursuitFollower(Node):
 
     def path_callback(self, msg: Path) -> None:
         self.current_path = [(pose.pose.position.x, pose.pose.position.y) for pose in msg.poses]
+        self.current_path_msg = msg if msg.poses else None
         self.target_index = 0
         self.get_logger().info(f"Received new path with {len(self.current_path)} poses.")
         if not self.current_path:
@@ -101,7 +102,13 @@ class PurePursuitFollower(Node):
         goal_distance = math.dist(current_xy, goal_xy)
         if goal_distance <= float(self.get_parameter("goal_tolerance").value):
             if bool(self.get_parameter("stop_at_goal").value):
+                completed_path = self.current_path_msg
+                self.current_path = []
+                self.current_path_msg = None
+                self.target_index = 0
                 self.publish_drive(0.0, 0.0)
+                if completed_path is not None:
+                    self.completed_path_pub.publish(completed_path)
             return
 
         target_index = self.find_target_index(current_xy)

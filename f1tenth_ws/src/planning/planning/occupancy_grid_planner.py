@@ -42,6 +42,7 @@ class OccupancyGridPlanner(Node):
         self.occupied: np.ndarray | None = None
         self.current_pose: Pose | None = None
         self.current_pose_frame = ""
+        self.active_path: Path | None = None
         self.collision_stop_id = 0
         self.tf_buffer = Buffer(node=self)
         self.tf_listener = TransformListener(self.tf_buffer, self)
@@ -53,8 +54,10 @@ class OccupancyGridPlanner(Node):
             durability=DurabilityPolicy.TRANSIENT_LOCAL,
         )
 
-        self.path_pub = self.create_publisher(
-            Path, self.get_parameter("path_topic").value, latched_qos
+        path_topic = self.get_parameter("path_topic").value
+        self.path_pub = self.create_publisher(Path, path_topic, latched_qos)
+        self.create_subscription(
+            Path, path_topic + "/completed", self.completed_path_callback, latched_qos
         )
         self.waypoints_pub = self.create_publisher(
             PoseArray, self.get_parameter("waypoints_topic").value, latched_qos
@@ -122,6 +125,10 @@ class OccupancyGridPlanner(Node):
     def collision_stop_callback(self, msg: UInt64) -> None:
         self.collision_stop_id = msg.data
         if self.collision_stop_id:
+            self.publish_outputs([])
+
+    def completed_path_callback(self, msg: Path) -> None:
+        if msg == self.active_path:
             self.publish_outputs([])
 
     def goal_in_map(self, msg: PoseStamped) -> PoseStamped:
@@ -419,6 +426,7 @@ class OccupancyGridPlanner(Node):
             path_msg.poses.append(pose)
             waypoint_msg.poses.append(pose.pose)
 
+        self.active_path = path_msg if path_msg.poses else None
         self.path_pub.publish(path_msg)
         self.waypoints_pub.publish(waypoint_msg)
 

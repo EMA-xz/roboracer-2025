@@ -37,7 +37,8 @@ class GoalPolicyTests(unittest.TestCase):
     def setUp(self):
         self.transform = Mock(return_value=pose('map'))
         self.env = methods('occupancy_grid_planner.py', 'OccupancyGridPlanner',
-                           {'goal_in_map', 'goal_callback', 'collision_stop_callback'},
+                           {'goal_in_map', 'goal_callback', 'collision_stop_callback',
+                            'completed_path_callback'},
                            {'math': math, 'Time': NS(from_msg=lambda m: (m.sec, m.nanosec)),
                             'TransformException': TFError, 'UInt64': NS,
                             'do_transform_pose_stamped': self.transform})
@@ -135,6 +136,36 @@ class GoalPolicyTests(unittest.TestCase):
         self.assertEqual(node.current_path, [])
         self.assertEqual(node.publish_drive.call_count, 2)
         node.publish_drive.assert_called_with(0., 0.)
+
+    def test_arrival_discards_path_before_pose_reset(self):
+        env = methods('pure_pursuit_follower.py', 'PurePursuitFollower',
+                      {'path_callback', 'control_callback'}, {'math': math})
+        params = {'goal_tolerance': 0.35, 'stop_at_goal': True}
+        node = NS(current_pose=NS(x=0.8, y=0.), get_logger=Mock(),
+                  get_parameter=lambda name: NS(value=params[name]), publish_drive=Mock(),
+                  completed_path_pub=Mock())
+        path = NS(poses=[pose()])
+
+        env['path_callback'](node, path)
+        env['control_callback'](node)
+        node.current_pose = NS(x=-2., y=0.)
+        env['control_callback'](node)
+
+        self.assertEqual(node.current_path, [])
+        self.assertIsNone(node.current_path_msg)
+        self.assertEqual([call.args for call in node.publish_drive.call_args_list], [(0., 0.), (0., 0.)])
+        node.completed_path_pub.publish.assert_called_once_with(path)
+
+    def test_delayed_completion_cannot_clear_a_newer_path(self):
+        previous_path = NS(poses=[pose()], header=pose(sec=5).header)
+        current_path = NS(poses=[pose()], header=pose(sec=6).header)
+        self.node.active_path = current_path
+
+        self.env['completed_path_callback'](self.node, previous_path)
+        self.node.publish_outputs.assert_not_called()
+
+        self.env['completed_path_callback'](self.node, current_path)
+        self.node.publish_outputs.assert_called_once_with([])
 
 if __name__ == '__main__':
     unittest.main()
