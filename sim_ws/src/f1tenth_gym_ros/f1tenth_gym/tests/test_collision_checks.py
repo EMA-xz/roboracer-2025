@@ -3,7 +3,11 @@ import time
 import unittest
 
 import numpy as np
+from f1tenth_gym.envs import F110Env
 from f1tenth_gym.envs.collision_models import get_vertices, collision
+from f1tenth_gym.envs.env_config import EnvConfig, LoopCounterMode, ResetConfig, SimulationConfig
+from f1tenth_gym.envs.reset import ResetStrategy
+from f1tenth_gym.envs.track import Track, TrackSpec
 
 
 # Copyright (c) 2020 Joseph Auckley, Matthew O'Kelly, Aman Sinha, Hongrui Zheng
@@ -38,6 +42,39 @@ class CollisionTests(unittest.TestCase):
         # car size
         self.length = 0.32
         self.width = 0.22
+
+    def test_wall_collision_keeps_heading_and_reports_zero_speed(self):
+        occupancy = np.full((400, 300), 255, dtype=np.uint8)
+        occupancy[:, 200:] = 0
+        track_spec = TrackSpec('wall', None, 0.02, (0., 0., 0.), 0, 0.65, 0.196)
+        env = F110Env(EnvConfig(
+            map_name=Track(track_spec, occupancy),
+            simulation_config=SimulationConfig(
+                loop_counter=LoopCounterMode.TOGGLE, compute_frenet_frame=False,
+            ),
+            reset_config=ResetConfig(strategy=ResetStrategy.MAP_RANDOM_STATIC),
+            render_enabled=False,
+        ))
+        self.addCleanup(env.close)
+        heading = np.pi / 6
+        env.reset(options={'poses': np.array([[2., 4., heading]])})
+
+        for _ in range(500):
+            prior_pose = env.sim.state.poses[0].copy()
+            _, _, collided, _, _ = env.step(np.array([[0., 1.5]]))
+            if collided:
+                break
+        else:
+            self.fail('The car did not reach the wall.')
+
+        stopped = env.sim.state.standard_state[0]
+        self.assertAlmostEqual(stopped[4], heading)
+        np.testing.assert_array_equal(stopped[[3, 5, 6]], 0.)
+        np.testing.assert_array_equal(env.sim.state.poses[0], prior_pose)
+
+        _, _, collided, _, _ = env.step(np.array([[0., 0.]]))
+        self.assertFalse(collided)
+        np.testing.assert_array_equal(env.sim.state.poses[0], prior_pose)
 
     def test_get_vert(self, debug=False):
         test_pose = np.array([2.3, 6.7, 0.8])

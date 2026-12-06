@@ -22,12 +22,14 @@
 
 import math
 import pathlib
+import time
 from functools import partial
 
 import rclpy
 from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile
 from rosgraph_msgs.msg import Clock
-from std_msgs.msg import Bool
+from std_msgs.msg import Bool, UInt64
 
 from sensor_msgs.msg import LaserScan
 from nav_msgs.msg import Odometry
@@ -347,6 +349,7 @@ class GymBridge(Node):
         self.ego_requested_speed = 0.0
         self.ego_steer = 0.0
         self.ego_collision = False
+        self.collision_stop_id = 0
         self.ego_v = 0.0  # signed longitudinal speed, drives the wheel spin
         self.ego_wheel_angle = 0.0
         ego_scan_topic = self.get_parameter('ego_scan_topic').value
@@ -416,6 +419,11 @@ class GymBridge(Node):
         self.ego_odom_pub = self.create_publisher(Odometry, ego_odom_topic, 10)
         self.ego_collision_pub = self.create_publisher(
             Bool, self.ego_namespace + '/collision', 10)
+        collision_qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self.collision_stop_pub = self.create_publisher(
+            UInt64, self.ego_namespace + '/collision_stop', collision_qos)
+        self.create_subscription(
+            UInt64, self.ego_namespace + '/collision_resume', self.collision_resume_callback, 10)
         self.ego_drive_published = False
         for opp in self.opps:
             opp.scan_pub = self.create_publisher(LaserScan, opp.scan_topic, 10)
@@ -498,12 +506,18 @@ class GymBridge(Node):
         self.sim_paused = msg.data
         self.get_logger().info(f"Simulation {'paused' if self.sim_paused else 'resumed'}")
 
+    def collision_resume_callback(self, msg):
+        if self.collision_stop_id and msg.data == self.collision_stop_id:
+            self.collision_stop_id = 0
+            self.collision_stop_pub.publish(UInt64(data=0))
+
     def drive_callback(self, drive_msg):
         if self.sim_paused:
             return  # Skip stepping the sim if paused
 
-        self.ego_requested_speed = drive_msg.drive.speed
-        self.ego_steer = np.clip(drive_msg.drive.steering_angle, self.vehicle_params.s_min, self.vehicle_params.s_max)
+        if not self.collision_stop_id:
+            self.ego_requested_speed = drive_msg.drive.speed
+            self.ego_steer = np.clip(drive_msg.drive.steering_angle, self.vehicle_params.s_min, self.vehicle_params.s_max)
 
         if not self.get_parameter('async_mode').value:
             # step the sim immediately and publish odom and scan
@@ -563,8 +577,8 @@ class GymBridge(Node):
         self._update_sim_state()
 
     def teleop_callback(self, twist_msg):
-        if self.sim_paused:
-            return  # Skip stepping the sim if paused
+        if self.sim_paused or self.collision_stop_id:
+            return
 
         self.ego_requested_speed = twist_msg.linear.x
 
@@ -583,6 +597,11 @@ class GymBridge(Node):
         actions += [[opp.steer, opp.requested_speed] for opp in self.opps]
         _, _, self.done, _, _ = self.env.step(np.array(actions))
         self._update_sim_state()
+        if self.ego_collision and not self.collision_stop_id:
+            self.ego_requested_speed = 0.0
+            self.ego_steer = 0.0
+            self.collision_stop_id = time.monotonic_ns()
+            self.collision_stop_pub.publish(UInt64(data=self.collision_stop_id))
 
         # Advance the visual wheel spin by the no-slip rolling rate v/r. The ST
         # dynamics model carries no wheel-speed states, so this is the closest

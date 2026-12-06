@@ -37,13 +37,14 @@ class GoalPolicyTests(unittest.TestCase):
     def setUp(self):
         self.transform = Mock(return_value=pose('map'))
         self.env = methods('occupancy_grid_planner.py', 'OccupancyGridPlanner',
-                           {'goal_in_map', 'goal_callback'},
+                           {'goal_in_map', 'goal_callback', 'collision_stop_callback'},
                            {'math': math, 'Time': NS(from_msg=lambda m: (m.sec, m.nanosec)),
-                            'TransformException': TFError,
+                            'TransformException': TFError, 'UInt64': NS,
                             'do_transform_pose_stamped': self.transform})
         self.node = NS(map_msg=NS(header=NS(frame_id='map')), tf_buffer=Mock(),
                        occupied=True, current_pose=pose().pose, current_pose_frame='map',
-                       publish_outputs=Mock(), get_logger=lambda: Mock(), world_to_grid=Mock())
+                       publish_outputs=Mock(), get_logger=lambda: Mock(), world_to_grid=Mock(),
+                       collision_stop_id=0, collision_resume_pub=Mock())
         self.node.goal_in_map = lambda msg: self.env['goal_in_map'](self.node, msg)
 
     def test_same_frame_needs_no_tf(self):
@@ -102,6 +103,27 @@ class GoalPolicyTests(unittest.TestCase):
         self.node.world_to_grid.side_effect = [(0, 0), None]
         self.env['goal_callback'](self.node, pose('base_link'))
         self.assertEqual(self.node.world_to_grid.call_args_list[-1].args, (10., 21.))
+
+    def test_collision_clears_route_and_only_successful_goal_rearms(self):
+        self.env['collision_stop_callback'](self.node, NS(data=21))
+        self.node.publish_outputs.assert_called_once_with([])
+        self.node.world_to_grid.side_effect = [(0, 0), None, (0, 0), (1, 0)]
+        self.env['goal_callback'](self.node, pose())
+        self.node.collision_resume_pub.publish.assert_not_called()
+
+        self.node.get_parameter = Mock(return_value=NS(value=1.5))
+        self.node.find_nearest_free = Mock(side_effect=lambda cell, radius: cell)
+        self.node.a_star = Mock(return_value=[(0, 0), (1, 0)])
+        self.node.prune_path = Mock(side_effect=lambda cells: cells)
+        self.node.cells_to_waypoints = Mock(return_value=[(0., 0.), (1., 0.)])
+        self.env['goal_callback'](self.node, pose())
+        self.node.publish_outputs.assert_called_with([(0., 0.), (1., 0.)])
+        self.node.collision_resume_pub.publish.assert_called_once_with(NS(data=21))
+
+        self.node.publish_outputs.reset_mock()
+        self.env['collision_stop_callback'](self.node, NS(data=0))
+        self.assertEqual(self.node.collision_stop_id, 0)
+        self.node.publish_outputs.assert_not_called()
 
     def test_empty_route_stops_follower_immediately_and_on_timer(self):
         env = methods('pure_pursuit_follower.py', 'PurePursuitFollower',

@@ -10,6 +10,7 @@ from rclpy.node import Node
 from rclpy.time import Time
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from scipy import ndimage
+from std_msgs.msg import UInt64
 from tf2_geometry_msgs import do_transform_pose_stamped
 from tf2_ros import Buffer, TransformException, TransformListener
 
@@ -29,6 +30,7 @@ class OccupancyGridPlanner(Node):
         self.declare_parameter("goal_topic", "/planner/goal_pose")
         self.declare_parameter("path_topic", "/planner/path")
         self.declare_parameter("waypoints_topic", "/planner/waypoints")
+        self.declare_parameter("collision_namespace", "")
         self.declare_parameter("occupancy_threshold", 50)
         self.declare_parameter("allow_unknown", False)
         self.declare_parameter("inflation_radius", 0.20)
@@ -40,6 +42,7 @@ class OccupancyGridPlanner(Node):
         self.occupied: np.ndarray | None = None
         self.current_pose: Pose | None = None
         self.current_pose_frame = ""
+        self.collision_stop_id = 0
         self.tf_buffer = Buffer(node=self)
         self.tf_listener = TransformListener(self.tf_buffer, self)
 
@@ -56,6 +59,14 @@ class OccupancyGridPlanner(Node):
         self.waypoints_pub = self.create_publisher(
             PoseArray, self.get_parameter("waypoints_topic").value, latched_qos
         )
+        collision_namespace = self.get_parameter("collision_namespace").value.rstrip("/")
+        if collision_namespace:
+            self.collision_resume_pub = self.create_publisher(
+                UInt64, collision_namespace + "/collision_resume", 10
+            )
+            self.create_subscription(
+                UInt64, collision_namespace + "/collision_stop", self.collision_stop_callback, latched_qos
+            )
 
         self.create_subscription(
             OccupancyGrid,
@@ -107,6 +118,11 @@ class OccupancyGridPlanner(Node):
     def pose_callback(self, msg: PoseWithCovarianceStamped) -> None:
         self.current_pose = msg.pose.pose
         self.current_pose_frame = msg.header.frame_id
+
+    def collision_stop_callback(self, msg: UInt64) -> None:
+        self.collision_stop_id = msg.data
+        if self.collision_stop_id:
+            self.publish_outputs([])
 
     def goal_in_map(self, msg: PoseStamped) -> PoseStamped:
         """Resolve a goal at its measurement time; never relabel coordinates."""
@@ -175,6 +191,8 @@ class OccupancyGridPlanner(Node):
         pruned_path = self.prune_path(cell_path)
         waypoints = self.cells_to_waypoints(pruned_path)
         self.publish_outputs(waypoints)
+        if waypoints and self.collision_stop_id:
+            self.collision_resume_pub.publish(UInt64(data=self.collision_stop_id))
         self.get_logger().info(
             f"Published {len(waypoints)} waypoints from {len(cell_path)} planned cells."
         )

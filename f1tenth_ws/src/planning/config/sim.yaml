@@ -5,6 +5,7 @@ occupancy_grid_planner:
     goal_topic: /planner/goal_pose
     path_topic: /planner/path
     waypoints_topic: /planner/waypoints
+    collision_namespace: /ego_racecar
     occupancy_threshold: 50
     allow_unknown: false
     inflation_radius: 0.20
