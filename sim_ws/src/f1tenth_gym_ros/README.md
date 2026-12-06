@@ -216,3 +216,29 @@ This is due to an outdated scipy version. To resolve this, run ```pip3 install -
 
 ### "opencv>=3. invalid" error on pip install
 This indicates that you have outdated pip, wheel or setuptools. To resolve this, you can run ```python3 -m pip install --upgrade pip wheel setuptools```. This will upgrade all tools used by python when pip installing packages.
+
+
+## Initial-pose coordinate frames
+
+Ego and opponent resets use poses in `map`, the simulator's world frame. A pose
+already in `map` is used directly. For another frame, the bridge looks up the TF
+transform at the message timestamp. An empty frame or unavailable transform
+produces a warning and leaves the simulator pose unchanged. Resets are skipped
+while the simulator is paused.
+
+From the repository root, test the ego reset callback with mocked simulator and
+TF boundaries (requires NumPy and SciPy):
+
+```bash
+python3 -m unittest discover -s sim_ws/src/f1tenth_gym_ros/test -p 'test_initial_pose_frame.py' -v
+```
+
+Earlier map-frame and empty-frame callback tests passed on the deployed VM on
+2026-10-18. In live planning-only simulation on 2026-10-25, three empty-frame reset requests produced
+rejection warnings without changing the observed (-12, 0) position. A map-frame
+10-degree yaw reset and restoration to identity were confirmed through odometry.
+The final observed pose was (-12, 0) with quaternion (0, 0, 0, 1).
+
+Reset requests leave the current planner route and drive requests in place. Test
+resets in planning-only mode and send a new planning goal after resetting before
+enabling driving.
